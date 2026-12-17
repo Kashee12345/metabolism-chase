@@ -473,6 +473,18 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
 .labconf{position:fixed;top:-12px;width:9px;height:9px;border-radius:2px;z-index:96;pointer-events:none}
 @media (max-width:420px){.ltarget,.ltile{font-size:13px;padding:9px}.ltarget b{font-size:13.5px}}
 @media (min-width:700px){.labgrid{grid-template-columns:repeat(4,1fr)}.labcols{gap:16px}}
+/* engine build 5.1.0 */
+.sr{position:absolute!important;width:1px!important;height:1px!important;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+#prompt:focus,.endbanner:focus{outline:none}
+a:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.ans:focus-visible{outline-offset:3px}
+.prompt,.ans .t,.feedback,.toast,.qmeta .topic{overflow-wrap:anywhere}
+.ans .k{font-variant-emoji:text}
+.haspill #scrGame .panel .inner{padding-bottom:50px}
+.haspill .actionbar:not(.none){padding-left:60px}
+.haspill .endwrap,.haspill .selwrap,.haspill .title-body{padding-bottom:calc(64px + var(--safeB))}
+.haspill .install{left:60px}
+.daily .dico i{color:color-mix(in srgb,var(--hot) 80%,#fff)}
 </style>
 </head>
 <body>
@@ -492,7 +504,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
 (function () {
   'use strict';
   var D = window.CHASE_DATA;
-  var C5 = window.C5 = { D: D, version: '5.0.0' };
+  var C5 = window.C5 = { D: D, version: '5.0.0', build: '5.1.0' };
   var CO = D.course;
 
   /* ------------------------------------------------------------------ utilities */
@@ -501,6 +513,13 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   C5.shuffle = function (a, rnd) { rnd = rnd || Math.random; for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; };
   C5.pick = function (a) { return a[Math.floor(Math.random() * a.length)]; };
   C5.clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
+  /* question text written with HTML character references (&deg; &times; &micro; ...) is turned into the real
+     characters before it is shown. It is still placed on the page as plain text, never as markup. */
+  C5.plain = function (s) {
+    s = String(s == null ? '' : s);
+    if (s.indexOf('&') < 0 || !/&(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#x[0-9a-fA-F]+);/.test(s)) return s;
+    try { var t = document.createElement('textarea'); t.innerHTML = s; return t.value; } catch (e) { return s; }
+  };
   C5.lerp = function (a, b, t) { return a + (b - a) * t; };
   C5.pct = function (c, n) { return n ? Math.round(c / n * 100) : 0; };
   C5.mulberry32 = function (seed) { return function () { var t = seed += 0x6D2B79F5; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
@@ -576,13 +595,38 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   C5.numWord = function (n) { return ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve'][n] || String(n); };
 
   /* ------------------------------------------------------------------ storage (new prefix, legacy import) */
-  var P = CO.storage.prefix;
-  var mem = {};
-  function raw(k) { try { return localStorage.getItem(k); } catch (e) { return mem[k] == null ? null : mem[k]; } }
-  function rawSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { mem[k] = v; } }
-  function rawDel(k) { try { localStorage.removeItem(k); } catch (e) { delete mem[k]; } }
+  var P = (CO.storage && CO.storage.prefix) || ('c5_' + (D.id || 'game') + '_');
+  var NS_FIX = null;   /* set by patch_engine.py when two games on one origin shipped with the same prefix */
+  /* a save that the browser refuses (storage blocked, private mode, quota full) is kept in memory for the session,
+     and is read back from memory so progress is not lost while the tab stays open */
+  var mem = {}, memOn = {};
+  function raw(k) { if (memOn[k]) return mem[k]; try { return localStorage.getItem(k); } catch (e) { return mem[k] == null ? null : mem[k]; } }
+  function rawSet(k, v) { try { localStorage.setItem(k, v); delete memOn[k]; delete mem[k]; } catch (e) { mem[k] = v; memOn[k] = 1; C5.storageBlocked = true; } }
+  function rawDel(k) { delete mem[k]; delete memOn[k]; try { localStorage.removeItem(k); } catch (e) {} }
+  if (NS_FIX && NS_FIX !== P) (function () {
+    /* this game used to share its storage prefix with another game. It now has its own; everything saved under
+       the shared prefix is copied across once (never overwriting), so nobody loses coins, characters or mastery.
+       The half-played round is not copied: it may belong to the other game. */
+    var from = P; P = NS_FIX;
+    if (raw(P + 'ns_from') != null) return;
+    try {
+      var ks = [], i, k;
+      for (i = 0; i < localStorage.length; i++) { k = localStorage.key(i); if (k && k.indexOf(from) === 0 && k.indexOf(P) !== 0) ks.push(k); }
+      ks.forEach(function (key) { var rest = key.slice(from.length); if (rest === 'resume' || raw(P + rest) != null) return; rawSet(P + rest, raw(key)); });
+    } catch (e) {}
+    rawSet(P + 'ns_from', from);
+  })();
+  /* a saved value of the wrong type (a damaged or very old save) falls back to the default instead of crashing */
+  function typed(v, d) {
+    if (d === null || d === undefined) return v;
+    if (Array.isArray(d)) return Array.isArray(v) ? v : d;
+    if (typeof d === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? v : d;
+    if (typeof d === 'number') { if (typeof v === 'number') return isFinite(v) ? v : d; if (typeof v !== 'string') return d; var n = parseFloat(v); return isFinite(n) ? n : d; }
+    return v;
+  }
+  C5.storageOk = function () { try { var k = P + 'probe'; localStorage.setItem(k, '1'); localStorage.removeItem(k); return true; } catch (e) { return false; } };
   var S = C5.S = {
-    get: function (k, d) { var v = raw(P + k); if (v == null) return d; try { return JSON.parse(v); } catch (e) { return d; } },
+    get: function (k, d) { var v = raw(P + k); if (v == null) return d; try { return typed(JSON.parse(v), d); } catch (e) { return d; } },
     set: function (k, v) { rawSet(P + k, JSON.stringify(v)); },
     del: function (k) { rawDel(P + k); },
     rawGet: raw, rawSet: rawSet
@@ -655,6 +699,19 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     t.innerHTML = msg; t.className = 'toast show' + (kind ? ' ' + kind : '');
     clearTimeout(C5.toast._t); C5.toast._t = setTimeout(function () { t.className = 'toast'; }, 2600);
   };
+
+  /* ------------------------------------------------------------------ screen reader announcements (one polite line) */
+  C5.liveEl = function () {
+    var e = C5.$('c5live');
+    if (!e && document.body) { e = C5.el('div', 'sr'); e.id = 'c5live'; e.setAttribute('role', 'status'); e.setAttribute('aria-live', 'polite'); document.body.appendChild(e); }
+    return e;
+  };
+  C5.announce = function (msg) {
+    var e = C5.liveEl(); if (!e) return;
+    e.textContent = ''; clearTimeout(C5.announce._t); C5.announce._t = setTimeout(function () { e.textContent = msg; }, 80);
+  };
+  /* keyboard focus helper: never scrolls, never throws */
+  C5.focus = function (el) { if (!el || !el.focus) return false; try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} } return document.activeElement === el; };
 
   /* ------------------------------------------------------------------ pixel icons (ascii maps to crisp svg) */
   var ICONS = {
@@ -757,13 +814,21 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
         decodeSfx();
       } catch (e) { A.ctx = null; }
     }
-    if (A.ctx && A.ctx.state === 'suspended') { try { A.ctx.resume(); } catch (e) {} }
+    if (A.ctx && A.ctx.state === 'suspended' && !A._hid) { try { A.ctx.resume(); } catch (e) {} }
     return A.ctx;
   }
   A.ctxGet = ctx;
   function b64buf(url) { var bin = atob(url.split(',')[1]), u = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
   function decode(ab, ok) { try { var p = A.ctx.decodeAudioData(ab, ok, function () {}); if (p && p.catch) p.catch(function () {}); } catch (e) {} }
-  function decodeSfx() { var src = AS.sfx || {}; Object.keys(src).forEach(function (k) { decode(b64buf(src[k]), function (b) { A.buf[k] = b; }); }); }
+  /* decode the sound effects a few at a time, so the first tap is not held up by one long task on a slow phone */
+  function decodeSfx() {
+    var src = AS.sfx || {}, ks = Object.keys(src);
+    (function step() {
+      var n = 0;
+      while (ks.length && n++ < 3) (function (k) { decode(b64buf(src[k]), function (b) { A.buf[k] = b; }); })(ks.shift());
+      if (ks.length) setTimeout(step, 40);
+    })();
+  }
 
   /* first gesture: resume the context and play one silent sample (iOS unlock), then start whatever is wanted */
   var unlocked = false;
@@ -778,6 +843,12 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     if (c.state !== 'running' && c.resume) c.resume().then(go, function () {}); else go();
   }
   ['pointerdown', 'touchend', 'keydown', 'click'].forEach(function (ev) { document.addEventListener(ev, unlock, { passive: true, capture: true }); });
+  /* a hidden tab or a locked phone is silent: the audio clock is suspended and speech is cancelled, then the
+     music carries on from the same place when the player comes back */
+  function quiet() { A._hid = true; try { speechSynthesis.cancel(); } catch (e) {} if (A.ctx) { try { var p = A.ctx.suspend(); if (p && p.catch) p.catch(function () {}); } catch (e) {} note('hidden'); } }
+  function wake() { if (!A._hid) return; A._hid = false; if (A.ctx && unlocked) { try { var p = A.ctx.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) {} note('visible'); } }
+  document.addEventListener('visibilitychange', function () { if (document.hidden) quiet(); else wake(); });
+  window.addEventListener('pagehide', quiet); window.addEventListener('pageshow', function () { if (!document.hidden) wake(); });
 
   /* ------------------------------------------------------------------ effects */
   function tone(f, d, type, g, wait) {
@@ -850,9 +921,20 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   /* decoded tracks are kept in a small cache (decoded audio is large: about 1 MB per 3 s of stereo), most recently
      used first; the playing track and anything being decoded are never dropped */
   var KEEP = 6, lru = [];
+  /* decoded music is the game's biggest memory cost (a two and a half minute stereo track is close to 60 MB), so
+     the cache also has a byte budget: small on phones and tablets, roomier on a desktop */
+  var SMALL = (function () { try { return (navigator.deviceMemory && navigator.deviceMemory <= 4) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900); } catch (e) { return false; } })();
+  var BUDGET = (SMALL ? 48 : 192) * 1048576;
+  function bytes(b) { return b ? b.length * b.numberOfChannels * 4 : 0; }
+  A.cacheBytes = function () { var t = 0; Object.keys(A.tbuf).forEach(function (k) { t += bytes(A.tbuf[k]); }); return t; };
   function touch(rk) { var i = lru.indexOf(rk); if (i >= 0) lru.splice(i, 1); lru.unshift(rk); trim(); }
   function trim() {
-    for (var i = lru.length - 1; i >= KEEP; i--) { var k = lru[i]; if ((A.cur && A.cur.rk === k) || (A._fading && A._fading[k]) || A._pending === k) continue; delete A.tbuf[k]; lru.splice(i, 1); note('evict', k); }
+    var tot = A.cacheBytes();
+    for (var i = lru.length - 1; i >= 1; i--) {
+      if (i < KEEP && tot <= BUDGET) break;
+      var k = lru[i]; if ((A.cur && A.cur.rk === k) || (A._fading && A._fading[k]) || A._pending === k) continue;
+      tot -= bytes(A.tbuf[k]); delete A.tbuf[k]; lru.splice(i, 1); note('evict', k);
+    }
   }
   function loadTrack(rk, cb) {
     if (A.tbuf[rk]) { touch(rk); cb(A.tbuf[rk]); return; }
@@ -1144,14 +1226,20 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       ART.runner(g, o.runner, o.idle ? 6 + Math.floor(t * 6) % 6 : Math.floor(t * 10) % 6, 4, 3);
     }
   }
+  /* the portrait sprites change frame 8 to 10 times a second, so they are redrawn about 16 times a second, not 60;
+     the loop stops when no portrait is on the page, and holds still when the player asks for reduced motion */
+  var lastTick = 0;
   function tick(now) {
+    if (!live.length) { ART._loop = false; return; }
+    requestAnimationFrame(tick);
+    if (now - lastTick < 58) return; lastTick = now;
+    var still = C5.reducedMotion();
     for (var i = live.length - 1; i >= 0; i--) {
       var c = live[i];
       if (!c.isConnected) { live.splice(i, 1); continue; }
-      if (c.offsetParent === null) continue;
+      if (still || c.offsetParent === null) continue;
       drawPortrait(c, now);
     }
-    requestAnimationFrame(tick);
   }
 })();
 
@@ -1188,6 +1276,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     s._raf = requestAnimationFrame(s._loop);
     s._ro = window.ResizeObserver ? new ResizeObserver(function () { s.resize(); }) : null;
     if (s._ro) s._ro.observe(canvas.parentNode || canvas);
+    /* a scene that is scrolled out of view (the title hero under the menu tiles) stops drawing */
+    s.offscreen = false;
+    s._io = window.IntersectionObserver ? new IntersectionObserver(function (es) { s.offscreen = !es[es.length - 1].isIntersecting; }) : null;
+    if (s._io) s._io.observe(canvas);
   }
   var P = Scene.prototype;
 
@@ -1204,12 +1296,13 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var narrow = this.LW < 170;
     this.rx = Math.round(this.LW * (narrow ? 0.6 : 0.58));
     this.gapK = C5.clamp(this.LW * 0.066, 10, 20);
+    this._still = false;
   };
-  P.destroy = function () { cancelAnimationFrame(this._raf); if (this._ro) this._ro.disconnect(); };
+  P.destroy = function () { cancelAnimationFrame(this._raf); if (this._ro) this._ro.disconnect(); if (this._io) this._io.disconnect(); };
   P.setWorld = function (id) {
     var W = AS.meta.worlds || {}, m = W[id];
     if (!m) { id = (D.scene && D.scene.mixedWorld && W[D.scene.mixedWorld]) ? D.scene.mixedWorld : Object.keys(W)[0]; m = W[id]; }
-    this.world = id; this.wm = m; this.flags = {}; var f = this.flags;
+    this.world = id; this.wm = m; this.flags = {}; var f = this.flags; this._still = false;
     (m && m.flags || []).forEach(function (k) { f[k] = true; });
     this.amb = [];
     this.layers = {};
@@ -1224,7 +1317,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   };
   P.setBoss = function (k) {
     var b = k ? C5.boss(k) : null;
-    this.bossKey = k; this.bs.dissolve = -1; this.bs.gone = false; this.bs.defeat = -1; this.bossCol = b ? b.color : '#ff3b53';
+    this.bossKey = k; this.bs.dissolve = -1; this.bs.gone = false; this.bs.defeat = -1; this.bossCol = b ? b.color : '#ff3b53'; this._still = false;
     this.dig = C5.dignified(b); this.hover = !!(b && b.hover); this.defRow = ART.bossRows(k) >= 4;
   };
   P.setRunner = function (id) { this.char = id || 'sprinter'; };
@@ -1258,6 +1351,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     for (var i = 0; i < 14; i++) this.parts.push({ x: bx + 10, y: by + (Math.random() - 0.5) * 30, vx: -Math.random() * 2.5, vy: (Math.random() - 0.7) * 2.5, life: 0.7, col: i % 3 ? this.bossCol : '#ffffff', sz: 1 });
   };
   P.confetti = function (tier) {
+    if (this.reduced) return;
     var cols = tier && tier.colors ? tier.colors : ['#ffd23f', '#5ec8ff', '#7ed85a', '#ff5d73', '#ffffff'];
     var n = Math.min(90, tier && tier.count ? Math.round(tier.count * 0.7) : 40);
     for (var i = 0; i < n; i++) {
@@ -1267,7 +1361,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   };
   P.puff = function (x, y, name, sc) { this.fx.push({ name: name, x: x, y: y, t: 0, dur: 0.45, sc: sc || 1, vx: -this.speed * 0.6 }); };
   P.fxAt = function (name, x, y, sc) { this.fx.push({ name: name, x: x, y: y, t: 0, dur: 0.4, sc: sc || 1, vx: 0 }); };
-  P.flash = function (col, a) { this.flashCol = col || '#fff'; this.flashA = a == null ? 0.6 : a; };
+  P.flash = function (col, a) { this.flashCol = col || '#fff'; this.flashA = a == null ? 0.6 : a; if (this.reduced) this.flashA = Math.min(this.flashA, 0.2); };
   P.caught = function (cb) {
     var s = this; s.seq = { kind: 'caught', t: 0, cb: cb, done: false };
     s.bs.atk = 0.9; s.target = 0;
@@ -1279,6 +1373,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   };
   P.reset = function () {
     this.seq = null; this.finish = null; this.run.down = 0; this.run.hurt = 0; this.timeScale = 1; this.parts = []; this.fx = []; this.lines = [];
+    this.reduced = C5.reducedMotion();
     this.bs.dissolve = -1; this.bs.defeat = -1; this.bs.gone = false; this.bs.atk = 0; this.bs.hit = 0; this.speed = 1; this.target = 1; this.snapBoss();
   };
 
@@ -1286,7 +1381,9 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   P.frame = function (now) {
     var s = this;
     var dt = s._last ? Math.min(0.05, (now - s._last) / 1000) : 0.016; var rawDt = s._last ? (now - s._last) : 16; s._last = now;
-    if (s.paused || !s.cv.isConnected || s.cv.offsetParent === null || !ART.ready) return;
+    if (s.paused || s.offscreen || !s.cv.isConnected || s.cv.offsetParent === null || !ART.ready) return;
+    /* reduced motion: the self-running title and attract scenes are drawn once and held still */
+    if (s.reduced && s.mode === 'attract') { if (s._still) return; s._still = true; }
     if (s.stats.frames > 2) { s.stats.sum += rawDt; s.stats.max = Math.max(s.stats.max, rawDt); if (rawDt > 34) s.stats.slow++; }
     s.stats.frames++;
     if (s.mode === 'attract') s.attract(dt);
@@ -1596,15 +1693,17 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   /* ------------------------------------------------------------------ progress stores */
   G.coins = function () { return S.get('coins', 0) || 0; };
   G.addCoins = function (n) { S.set('coins', G.coins() + n); C5.emit('coins', G.coins()); };
-  G.owned = function () { var o = S.get('owned', null); if (!o) { o = { sprinter: 1, scholar: 1 }; S.set('owned', o); } return o; };
+  /* saved objects are checked on the way in, so a damaged save cannot crash a round */
+  function objMap(o) { var r = {}; if (o && typeof o === 'object') Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === 'object') r[k] = o[k]; }); return r; }
+  G.owned = function () { var o = S.get('owned', null); if (!o || typeof o !== 'object' || Array.isArray(o)) { o = { sprinter: 1, scholar: 1 }; S.set('owned', o); } return o; };
   G.charId = function () { var c = S.get('char', 'sprinter'); return G.charById(c) ? c : 'sprinter'; };
   G.charById = function (id) { for (var i = 0; i < D.characters.length; i++) if (D.characters[i].id === id) return D.characters[i]; return null; };
-  G.upg = function () { return S.get('upg', { fifty: 0, freeze: 0, slow: 0, coin: 0, time: 0 }); };
+  G.upg = function () { var u = S.get('upg', {}), r = { fifty: 0, freeze: 0, slow: 0, coin: 0, time: 0 }; Object.keys(u).forEach(function (k) { var n = Math.floor(+u[k]); r[k] = n > 0 && isFinite(n) ? Math.min(n, 9) : 0; }); return r; };
   G.difficulty = function () { var d = S.get('difficulty', 'standard'); return D.difficulties[d] ? d : 'standard'; };
   G.badges = function () { return S.get('badges', {}) || {}; };
-  G.hist = function () { return S.get('hist', []) || []; };
-  G.mastery = function () { return S.get('mastery', {}) || {}; };
-  G.bossStats = function () { return S.get('bossstats', {}) || {}; };
+  G.hist = function () { return (S.get('hist', []) || []).filter(function (s) { return s && typeof s === 'object'; }); };
+  G.mastery = function () { return objMap(S.get('mastery', {})); };
+  G.bossStats = function () { return objMap(S.get('bossstats', {})); };
   G.bump = function (bossId, field, val) {
     var s = G.bossStats(); s[bossId] = s[bossId] || { encountered: 0, defeated: 0, bestStreak: 0 };
     if (field === 'bestStreak') s[bossId].bestStreak = Math.max(s[bossId].bestStreak || 0, val || 0); else s[bossId][field] = (s[bossId][field] || 0) + (val || 1);
@@ -1672,9 +1771,9 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
 
   /* ------------------------------------------------------------------ pools */
   function toItem(q, k, rnd) {
-    var opts = q.a.map(function (text, i) { return { text: text, correct: q.c.indexOf(i) >= 0 }; });
+    var opts = q.a.map(function (text, i) { return { text: C5.plain(text), correct: q.c.indexOf(i) >= 0 }; });
     if (CO.shuffleAnswers) C5.shuffle(opts, rnd);
-    var it = { prompt: q.q, opts: opts, fb: q.fb || '', topic: q.t || 'General', week: k, multi: q.c.length > 1, easy: q.d === 'e' };
+    var it = { prompt: C5.plain(q.q), opts: opts, fb: C5.plain(q.fb || ''), topic: q.t || 'General', week: k, multi: q.c.length > 1, easy: q.d === 'e' };
     if (q.s) it.s = q.s;   // the question's own slide reference, preferred over the topic map
     if (q.r) it.r = q.r; if (q.h) it.h = q.h;
     return it;
@@ -1693,7 +1792,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       C5.shuffle(all, rng); return all.slice(0, ((DAILY && DAILY.n) || 20) + 6);
     }
     var pool = [];
-    p.weeks.forEach(function (k) { C5.qsOf(k).forEach(function (x) { pool.push(toItem(x[0], x[1])); }); });
+    /* a board that borrows its questions from other boards (the Final) must not add them a second time when a
+       round spans every board (Adaptive Review), or one round can ask the same question twice */
+    var seenQ = [];
+    p.weeks.forEach(function (k) { C5.qsOf(k).forEach(function (x) { if (seenQ.indexOf(x[0]) >= 0) return; seenQ.push(x[0]); pool.push(toItem(x[0], x[1])); }); });
     if (p.adaptive) {
       var wset = {}; G.weakTopics().forEach(function (t) { wset[t] = 1; });
       var wq = [], oq = []; pool.forEach(function (q) { (wset[q.topic] ? wq : oq).push(q); });
@@ -1741,8 +1843,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
 
   /* ------------------------------------------------------------------ start */
   G.start = function (key) {
+    if (G.state && G.state.timer) clearInterval(G.state.timer);   // a round started twice must not leave the first timer running
     var o = G.rounds[key], p = G.pending, pool = G.buildPool(p);
     var st = G.state = {
+      dailySeed: p.shortLabel === 'Daily' ? C5.dailySeed() : 0,
       key: key, n: G.roundN(key, p, pool.length), player: D.startLead, chaser: 0, score: 0, streak: 0, maxStreak: 0, minLead: D.startLead, correct: 0, wrong: 0, answered: 0,
       charges: { fifty: 1, freeze: 1, slow: 1 }, freezeArmed: false, coinsEarned: 0, pool: pool, idx: 0, locked: false,
       timer: null, timeLeft: 0, sel: [], modeLabel: p.label, shortLabel: p.shortLabel, session: [], missed: [], ended: false
@@ -1778,12 +1882,16 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var st = G.state; clearInterval(st.timer);
     var total = st.qTime || CO.secondsPerQuestion; st.timeLeft = total; UI().timer(1, total);
     st.timer = setInterval(function () {
-      if (G.paused) return;
+      if (G.halted()) return;
+      var was = st.timeLeft;
       st.timeLeft -= 0.1; UI().timer(Math.max(0, st.timeLeft / total), st.timeLeft);
+      if (total >= 15 && was > 10 && st.timeLeft <= 10) C5.announce('10 seconds left'); else if (was > 5 && st.timeLeft <= 5) C5.announce('5 seconds left');
       if (st.timeLeft <= 3 && st.timeLeft > 0 && Math.abs(st.timeLeft % 1) < 0.06) C5.audio.sfx.tick();
       if (st.timeLeft <= 0) { clearInterval(st.timer); G.timeOut(); }
     }, 100);
   };
+  /* the question clock and the heartbeat stop while the game is paused, the tab is hidden, or any window is open */
+  G.halted = function () { return !!(G.paused || document.hidden || document.querySelector('.ov,.docov,.cine,.reveal,dialog[open]')); };
   G.timeOut = function () { var st = G.state; if (!st || st.locked) return; st.locked = true; UI().reveal([]); G.resolve(false, "Time's up!"); };
   G.answerSingle = function (i) {
     var st = G.state; if (!st || st.locked || st.current.multi) return;
@@ -1803,13 +1911,26 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   /* ------------------------------------------------------------------ the heart of it: resolve */
   var qstats = null;
   function hashQ(t) { return (t || '').replace(/\s+/g, ' ').trim().toLowerCase().substring(0, 100); }
+  /* per-question stats are kept under a short hash of the question (they used to be kept under 100 characters of
+     its text, which adds up across 40 games on one origin); older entries are folded in the first time they are read */
+  function qKey(t) { var s = hashQ(t), h = 5381; for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return 'h' + (h >>> 0).toString(36); }
+  function loadQstats() {
+    var o = S.get('qstats', {}) || {}, out = {};
+    Object.keys(o).forEach(function (k) {
+      var v = o[k]; if (!v || typeof v !== 'object') return;
+      var nk = /^h[0-9a-z]{1,7}$/.test(k) ? k : qKey(k), e = out[nk] || (out[nk] = { c: 0, n: 0 });
+      e.c += +v.c || 0; e.n += +v.n || 0;
+    });
+    return out;
+  }
   G.resolve = function (ok, verdict) {
     var st = G.state, q = st.current, extra = '';
     // answer timing for the engagement analytics
     var sec = (Date.now() - st.qShownAt) / 1000; st.times = st.times || []; st.times.push(sec); if (sec < 1.5) st.fast = (st.fast || 0) + 1;
     // per-question difficulty stats ("student killer" tag)
-    qstats = qstats || S.get('qstats', {}) || {};
-    var h = hashQ(q.prompt), qs = qstats[h] || (qstats[h] = { c: 0, n: 0, topic: q.topic, week: q.week }); qs.n++; if (ok) qs.c++; S.set('qstats', qstats);
+    qstats = loadQstats();   // read fresh each time, so two open tabs do not overwrite each other
+    var h = qKey(q.prompt), qs = qstats[h]; if (!qs || typeof qs !== 'object') qs = qstats[h] = { c: 0, n: 0 };
+    qs.n = (+qs.n || 0) + 1; if (ok) qs.c = (+qs.c || 0) + 1; S.set('qstats', qstats);
     if (!ok) { var ms = { q: q.prompt, a: q.opts.filter(function (o) { return o.correct; }).map(function (o) { return o.text; }).join(' / '), fb: q.fb, week: q.week, topic: q.topic }; if (q.r) ms.s = q.r; if (q.s) ms.s = q.s; st.missed.push(ms); }
     st.answered++;
     st.session.push({ week: q.week, topic: q.topic, correct: ok });
@@ -1827,16 +1948,23 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       if (st.streak % D.lifeEarnStreak === 0 && !st.examSim) G.awardCharge();
       else if (st.streak >= 3 && Math.random() < 0.5) G.botSay('combo');
       else if (Math.random() < 0.35) G.botSay('correct');
-      setTimeout(function () { st.player++; C5.audio.sfx.step(); UI().scene(st); G.checkEnd(); }, 350);
+      st._pend = 'p';
+      setTimeout(function () { if (st._pend !== 'p') return; st._pend = null; st.player++; if (G.state !== st) return; C5.audio.sfx.step(); UI().scene(st); G.checkEnd(); }, 350);
     } else {
       st.wrong++; st.streak = 0;
       if (st.freezeArmed) {
         st.freezeArmed = false; extra = '<div class="fb-freeze">' + C5.icon('heart', 14) + ' The Medic blocked the chaser!</div>';
         C5.audio.sfx.blocked(); UI().lifelines(st); UI().onBlocked();
+        /* a blocked wrong answer still moves the round on: redraw the track, and end the round if that was the
+           last question (it used to hang there with no Next button) */
+        setTimeout(function () { if (G.state !== st) return; UI().scene(st); G.checkEnd(); }, 350);
       } else {
         C5.audio.sfx.wrong(); UI().onWrong(); G.botSay('wrong');
+        st._pend = 'c';
         setTimeout(function () {
+          if (st._pend !== 'c') return; st._pend = null;
           st.chaser++; var ld = st.player - st.chaser; if (ld < st.minLead) st.minLead = ld;
+          if (G.state !== st) return;
           if (ld <= 1 && ld > 0) G.botSay('danger');
           C5.audio.sfx.chaser(); UI().scene(st); G.checkEnd();
         }, 350);
@@ -1846,7 +1974,8 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var killer = '';
     if (qs.n >= 5 && qs.c / qs.n < 0.45) killer = '<div class="fb-killer">' + C5.icon('flame', 14) + ' <b>STUDENT KILLER</b> · only ' + C5.pct(qs.c, qs.n) + '% of attempts get this right' + (ok ? ', well done!' : ". Don't feel bad.") + '</div>';
     UI().feedback(ok, verdict, q, extra + killer);
-    setTimeout(function () { if (!st.ended && st.answered < st.n && st.chaser < st.player) UI().showNext(); }, 420);
+    setTimeout(function () { if (G.state === st && !st.ended && st.answered < st.n && st.chaser < st.player) UI().showNext(); }, 420);
+    G.saveResume();   // the answer just given survives a reload
   };
   G.tierFor = function (streak) { var T = D.streakTiers; if (T[streak]) return T[streak]; if (streak > 15 && streak % 5 === 0) return T[15]; return null; };
   G.awardCharge = function () {
@@ -1895,7 +2024,8 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var st = G.state; if (!st || st.locked || st.charges.slow <= 0) return;
     if (st.pool.length <= Math.max(st.n, st.idx + 1)) { C5.toast('No spare questions left to swap in'); return; }
     st.charges.slow--; var j = st.pool.length - 1, t = st.pool[j]; st.pool.splice(j, 1); st.pool[st.idx % st.pool.length] = t;
-    C5.toast(C5.icon('bolt', 14) + ' Question swapped'); C5.audio.sfx.slow(); clearInterval(st.timer); G.render();
+    st.hinted = null;   // a Hint used on the question that was swapped away no longer blocks a Hint on the new one
+    C5.toast(C5.icon('bolt', 14) + ' Question swapped'); C5.audio.sfx.slow(); clearInterval(st.timer); G.render(); G.saveResume();
   };
 
   /* ------------------------------------------------------------------ end of round */
@@ -1928,10 +2058,13 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     // daily streak
     var daily = null;
     if (st.shortLabel === 'Daily') {
-      var today = String(C5.dailySeed()), dk = 'daily_' + today, ex = S.get(dk, null), mine = { score: st.score, correct: st.correct, n: st.answered, won: won, ts: Date.now() };
-      if (!ex || mine.score > ex.score) S.set(dk, mine);
-      var streak = S.get('daily_streak', 0) || 0, last = String(S.get('daily_last', '') || ''), y = new Date(); y.setDate(y.getDate() - 1); var yStr = String(C5.dailySeed(y));
-      if (last !== today) {
+      /* the round belongs to the day it was dealt (a Daily that runs past midnight, or is resumed the next
+         morning, still counts for its own day and never marks the new day as played) */
+      var ds = +st.dailySeed || C5.dailySeed();
+      var today = String(ds), dk = 'daily_' + today, ex = S.get(dk, null), mine = { score: st.score, correct: st.correct, n: st.answered, won: won, ts: Date.now() };
+      if (!ex || typeof ex !== 'object' || !(mine.score <= ex.score)) S.set(dk, mine);
+      var streak = S.get('daily_streak', 0) || 0, last = String(S.get('daily_last', '') || ''), y = new Date(Math.floor(ds / 10000), Math.floor(ds / 100) % 100 - 1, ds % 100); y.setDate(y.getDate() - 1); var yStr = String(C5.dailySeed(y));
+      if (last !== today && !(+last > ds)) {
         if (won) { streak = last === yStr ? streak + 1 : 1; S.set('daily_streak', streak); }
         else if (last !== yStr) { S.set('daily_streak', 0); streak = 0; }
         S.set('daily_last', today);
@@ -1961,9 +2094,60 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var st = G.state, p = G.pending; if (!st || !p || st.ended) return;
     var keep = ['n', 'player', 'chaser', 'score', 'streak', 'maxStreak', 'minLead', 'correct', 'wrong', 'answered', 'charges', 'freezeArmed', 'coinsEarned', 'idx', 'modeLabel', 'shortLabel', 'session', 'qTime', 'coinMult', 'gambler', 'charIcon', 'charId', 'scoreMult', 'pool', 'examSim', 'lead0', 'missed', 'key', 'medic'];
     var o = {}; keep.forEach(function (k) { o[k] = st[k]; });
+    o.dailySeed = st.dailySeed || 0;
+    /* saved between questions: the answer already given is counted, with the chase step that is still animating */
+    var adv = st.locked ? 1 : 0;
+    o.player = st.player + (st._pend === 'p' ? 1 : 0); o.chaser = st.chaser + (st._pend === 'c' ? 1 : 0);
+    if (o.player - o.chaser < o.minLead) o.minLead = o.player - o.chaser;
+    if (adv && (st.answered >= st.n || o.chaser >= o.player)) return;   // the round is ending; G.end clears the save
+    o.idx = st.idx + adv;
+    /* only the questions this round can still use are saved (it used to save the whole pool, up to 880 questions) */
+    o.pool = st.pool.slice(0, Math.max(st.n, o.idx + 1) + 8);
     S.set('resume', { ts: Date.now(), version: 5, pending: { weeks: p.weeks, label: p.label, shortLabel: p.shortLabel, adaptive: !!p.adaptive, examSim: !!p.examSim, single: p.single, mix: p.mix, dayBoss: p.dayBoss }, state: o });
   };
-  G.loadResume = function () { var r = S.get('resume', null); return r && r.state && r.pending && r.state.pool && r.state.pool.length ? r : null; };
+  function int(v, d) { v = Math.floor(+v); return isFinite(v) ? v : d; }
+  /* a saved round is only offered when every part of it is usable; anything else is discarded quietly */
+  function validResume(r) {
+    if (!r || typeof r !== 'object' || !r.state || typeof r.state !== 'object' || !r.pending || typeof r.pending !== 'object') return null;
+    var s = r.state, p = r.pending, LEG = 'joy' + 'ceSim';
+    if (p[LEG] != null && p.examSim == null) p.examSim = !!p[LEG]; delete p[LEG];     // saves written before the rename
+    if (s[LEG] != null && s.examSim == null) s.examSim = !!s[LEG]; delete s[LEG];
+    if (!Array.isArray(p.weeks) || !p.weeks.length || !p.weeks.every(function (k) { return !!C5.examByKey[k]; })) return null;
+    if (typeof p.label !== 'string' || typeof p.shortLabel !== 'string') return null;
+    if (p.mix != null && !G.mixById(p.mix)) return null;
+    if (p.dayBoss != null && !D.bosses[p.dayBoss]) delete p.dayBoss;
+    if (!Array.isArray(s.pool) || !s.pool.length) return null;
+    var okPool = s.pool.every(function (q) {
+      return q && typeof q === 'object' && typeof q.prompt === 'string' && Array.isArray(q.opts) && q.opts.length >= 2 && q.opts.length <= 6
+        && q.opts.every(function (o) { return o && typeof o.text === 'string'; }) && q.opts.some(function (o) { return o.correct === true; })
+        && typeof q.topic === 'string' && !!C5.examByKey[q.week];
+    });
+    if (!okPool) return null;
+    s.pool.forEach(function (q) { q.multi = q.opts.filter(function (o) { return o.correct === true; }).length > 1; if (typeof q.fb !== 'string') q.fb = ''; q.prompt = C5.plain(q.prompt); q.fb = C5.plain(q.fb); q.opts.forEach(function (o) { o.text = C5.plain(o.text); }); });
+    if (!G.rounds[s.key]) return null;
+    s.n = int(s.n, 0); s.idx = int(s.idx, -1); s.answered = int(s.answered, -1);
+    if (s.n < 1 || s.idx < 0 || s.answered < 0 || s.answered >= s.n) return null;
+    if (s.idx >= s.pool.length && !s.examSim) return null;
+    s.player = int(s.player, NaN); s.chaser = int(s.chaser, NaN);
+    if (!(s.player > s.chaser) || s.chaser < 0) return null;
+    ['score', 'streak', 'maxStreak', 'correct', 'wrong', 'coinsEarned'].forEach(function (k) { s[k] = Math.max(0, int(s[k], 0)); });
+    s.minLead = int(s.minLead, s.player - s.chaser); s.lead0 = Math.max(1, int(s.lead0, D.startLead));
+    var c = s.charges && typeof s.charges === 'object' ? s.charges : {};
+    s.charges = { fifty: Math.max(0, int(c.fifty, 0)), freeze: Math.max(0, int(c.freeze, 0)), slow: Math.max(0, int(c.slow, 0)) };
+    if (!Array.isArray(s.session)) s.session = []; if (!Array.isArray(s.missed)) s.missed = [];
+    s.session = s.session.filter(function (e) { return e && typeof e === 'object' && typeof e.topic === 'string'; });
+    s.missed = s.missed.filter(function (e) { return e && typeof e === 'object'; });
+    if (!(+s.qTime >= 5)) delete s.qTime;
+    if (s.charId && !G.charById(s.charId)) delete s.charId;
+    if (typeof s.modeLabel !== 'string') s.modeLabel = p.label; if (typeof s.shortLabel !== 'string') s.shortLabel = p.shortLabel;
+    return r;
+  }
+  G.loadResume = function () {
+    var r = S.get('resume', null); if (r == null) return null;
+    var ok = null; try { ok = validResume(r); } catch (e) { ok = null; }
+    if (!ok) S.del('resume');
+    return ok;
+  };
   G.clearResume = function () { S.del('resume'); };
   G.resume = function () {
     var r = G.loadResume(); if (!r) return;
@@ -2001,6 +2185,11 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     UI.deepLink();
     C5.sub('coins', function () { var p = document.querySelectorAll('[data-coins]'); for (var i = 0; i < p.length; i++) p[i].textContent = G.coins(); });
     document.addEventListener('keydown', UI.keys);
+    document.addEventListener('keydown', UI.guardKeys, true);
+    C5.liveEl();
+    if (document.getElementById('dgl-pill')) document.documentElement.classList.add('haspill');   // keep the corner clear for the site menu
+    UI._booted = true;
+    if (!C5.storageOk()) setTimeout(function () { C5.toast('Saving is turned off in this browser. Your progress will last until you close this tab.'); }, 1200);
     if (C5.imported && C5.imported.length) setTimeout(function () { C5.toast('Welcome back! Your coins, characters and progress came with you.'); }, 900);
   };
   /* deep links: ?wk=<exam key> opens that unit's round-length picker, ?wk=<mix id> (or first / second for the first
@@ -2028,6 +2217,19 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     C5.emit('screen', UI.current);
     if (name === 'Title') A.playTheme('title'); else if (name === 'Select' || name === 'Length') A.playTheme('menu');
     if (name === 'Title' || name === 'Select' || name === 'Length') { var sc = $('scr' + name); if (sc) sc.scrollTop = 0; }
+    UI.focusMain();
+  };
+  /* after a screen change the keyboard focus goes to that screen's main control (it used to be left on a button
+     that no longer exists). Not on first load, and not while a window is open on top. */
+  UI.focusMain = function () {
+    if (!UI._booted || document.querySelector('.ov,.docov,.cine,.reveal,.intro,dialog[open]')) return;
+    var cur = UI.current, t = null, scr = $('scr' + cur.charAt(0).toUpperCase() + cur.slice(1));
+    if (cur === 'title') t = $('rsGo') || $('playBtn');
+    else if (cur === 'select') t = scr.querySelector('.bcard');
+    else if (cur === 'length') t = scr.querySelector('.lcard');
+    else if (cur === 'end') t = scr.querySelector('.endbanner');
+    else if (cur === 'game') t = $('prompt');
+    if (t) C5.focus(t);
   };
   function soundBtn() { return '<button class="iconbtn" data-sound aria-label="Mute sound" aria-pressed="' + (A.muted ? 'true' : 'false') + '">' + icon(A.muted ? 'mute' : 'sound', 20) + '</button>'; }
   C5.sub('mute', function (m) { var b = document.querySelectorAll('[data-sound]'); for (var i = 0; i < b.length; i++) { b[i].innerHTML = icon(m ? 'mute' : 'sound', 20); b[i].setAttribute('aria-pressed', m ? 'true' : 'false'); } });
@@ -2063,7 +2265,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       + (dstreak > 0 ? '<div class="dstreak">' + icon('flame', 16) + '<br>' + dstreak + '-day</div>' : '') + '</button>' : '')
       + (tiles ? '<div class="tiles">' + tiles + '</div>' : '')
       + '<div class="cap" style="text-align:center;margin-bottom:6px">Difficulty</div>'
-      + '<div class="seg" id="diffSeg">' + ['easy', 'standard', 'hard'].map(function (d) { return '<button data-d="' + d + '"' + (d === diff ? ' class="on"' : '') + '>' + D.difficulties[d].label + '</button>'; }).join('') + '</div>'
+      + '<div class="seg" id="diffSeg">' + ['easy', 'standard', 'hard'].map(function (d) { return '<button data-d="' + d + '" aria-pressed="' + (d === diff ? 'true' : 'false') + '"' + (d === diff ? ' class="on"' : '') + '>' + D.difficulties[d].label + '</button>'; }).join('') + '</div>'
       + '<div class="diffdesc" id="diffDesc">' + esc(D.difficulties[diff].desc) + '</div>'
       + '<div class="card meter"><div class="mtop"><span class="cap">Course mastery</span><span class="num" style="font-size:11px;color:var(--gold)">' + mastered + ' / ' + nK + '</span></div>'
       + '<div class="bar"><i style="width:' + C5.pct(mastered, nK) + '%"></i></div>'
@@ -2108,7 +2310,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var seg = $('diffSeg');
     seg.onclick = function (e) {
       var b = e.target.closest('button'); if (!b) return; S.set('difficulty', b.dataset.d);
-      [].forEach.call(seg.children, function (x) { x.classList.toggle('on', x === b); }); $('diffDesc').textContent = D.difficulties[b.dataset.d].desc;
+      [].forEach.call(seg.children, function (x) { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); }); $('diffDesc').textContent = D.difficulties[b.dataset.d].desc;
       A.sfx.click(); C5.toast('Difficulty: ' + D.difficulties[b.dataset.d].label);
     };
     if (!S.get('seenbestiary', 0)) { var bb = $('bestBtn'); if (bb) bb.style.boxShadow = '0 0 0 2px var(--gold),0 0 16px rgba(244,196,90,.6),0 5px 0 #040914'; }
@@ -2185,6 +2387,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       + (b.weakness ? '<div class="iweak"><b>' + esc(C5.kindTxt(b, 'weakness')) + ':</b> ' + esc(b.weakness) + '</div>' : '')
       + '<button class="btn primary ibtn" id="introGo">BEGIN THE CHASE <span class="icd" id="introCd"></span></button>'
       + '<button class="iskip" id="introSkip">skip intro</button></div>';
+    ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', b.name);
     document.body.appendChild(ov);
     C5.Scene.backdrop(ov.querySelector('.ibg'), C5.examByKey[key].world || b.world, 90);
     ART.portrait(ov.querySelector('.iport canvas'), { boss: bk, enraged: false });
@@ -2197,6 +2400,9 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     function finish() { if (fin) return; fin = true; clearInterval(cd); clearTimeout(sayT); ov.classList.remove('show'); A.sfx.accept(); setTimeout(function () { ov.remove(); done(); }, 420); }
     $('introGo').onclick = finish; $('introSkip').onclick = finish;
     UI._introClose = finish;
+    /* Escape backs out of the intro to the screen underneath, without starting the round */
+    ov._close = function () { if (fin) return; fin = true; clearInterval(cd); clearTimeout(sayT); try { speechSynthesis.cancel(); } catch (e) {} ov.classList.remove('show'); A.sfx.back(); A.playTheme(UI.current === 'title' ? 'title' : 'menu'); setTimeout(function () { ov.remove(); UI.focusMain(); }, 420); };
+    C5.focus($('introGo'));
   };
 
   /* ------------------------------------------------------------------ generic cinematic card */
@@ -2204,30 +2410,32 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var c = C5.el('div', 'cine');
     c.innerHTML = '<div class="cart">' + (o.art || '') + '</div><div class="ccap">' + (o.cap || '') + '</div><div class="ctitle">' + esc(o.title) + '</div>'
       + (o.bot ? '<div class="cbot">' + esc(o.bot) + '</div>' : '') + '<div class="csub">' + (o.sub || '') + '</div><button class="btn ghost cskip">' + (o.btn || 'SKIP ›') + '</button>';
+    c.setAttribute('role', 'dialog'); c.setAttribute('aria-modal', 'true'); c.setAttribute('aria-label', o.title || '');
     document.body.appendChild(c);
     if (o.boss) { var cv = C5.el('canvas'); c.querySelector('.cart').appendChild(cv); ART.portrait(cv, { boss: o.boss }); }
     requestAnimationFrame(function () { c.classList.add('show'); });
     var done = false;
-    function fin() { if (done) return; done = true; c.classList.remove('show'); setTimeout(function () { c.remove(); if (cb) cb(); }, 360); }
+    function fin() { if (done) return; done = true; c.classList.remove('show'); setTimeout(function () { c.remove(); if (cb) cb(); else UI.focusMain(); }, 360); }
     c.querySelector('.cskip').onclick = fin; setTimeout(fin, o.dur || 3200);
+    c._close = fin; C5.focus(c.querySelector('.cskip'));
     return fin;
   };
 
   /* ------------------------------------------------------------------ game screen */
   UI.buildGame = function () {
     var el = $('scrGame');
-    el.innerHTML = '<div class="stage" id="stage"><canvas class="pix" id="sceneCv" aria-label="The chase"></canvas><div class="vig"></div><div class="warn"></div><div class="danger"></div>'
+    el.innerHTML = '<div class="stage" id="stage"><canvas class="pix" id="sceneCv" role="img" aria-label="The chase"></canvas><div class="vig"></div><div class="warn"></div><div class="danger"></div>'
       + '<div class="hud"><button class="iconbtn" id="gMenu" aria-label="Pause menu">' + icon('menu', 18) + '</button>'
       + '<div class="hstat"><b id="gScore">0</b><i>SCORE</i></div><div class="hstat streak"><b id="gStreak">0</b><i>STREAK</i></div><div class="grow"></div>'
       + '<span class="chip" id="gMode"></span>' + soundBtn() + '</div>'
       + '<div class="leadtag" id="gLead">LEAD <span class="num">5</span></div><div class="bossplate" id="gPlate"></div><div class="bubble" id="bubble"></div><div class="combo" id="combo"></div><div id="pops"></div><div class="bigtext" id="big"><b></b><span></span></div></div>'
       + '<div class="track"><div class="trackbar" id="tbar"><div class="tfill" id="tfill"></div><div class="gap" id="tgap"></div>'
       + '<div class="tmk boss" id="tBoss"><canvas class="pix" id="tBossCv"></canvas></div><div class="tmk run" id="tRun"><canvas class="pix" id="tRunCv"></canvas></div><div class="tmk fin" id="tFin">' + icon('trophy', 18) + '</div></div>'
-      + '<div class="timer" id="gTimer"><i id="gTimerFill"></i></div></div>'
+      + '<div class="timer" id="gTimer" role="img" aria-label="Time left for this question"><i id="gTimerFill"></i></div></div>'
       + '<div class="panel" id="panel"><div class="inner">'
-      + '<div class="lls"><button class="ll" id="ll5050" aria-label="Lifeline: remove two wrong answers"><span class="num" style="font-size:11px;color:#ffd23f">−2</span> Remove 2</button><button class="ll" id="llFreeze" aria-label="Lifeline: show a hint">' + icon('book', 16) + ' Hint</button><button class="ll" id="llSlow" aria-label="Lifeline: swap this question">' + icon('bolt', 16) + ' Swap</button></div>'
+      + '<div class="lls" role="group" aria-label="Lifelines"><button class="ll" id="ll5050" title="Remove two wrong answers"><span class="num" style="font-size:11px;color:#ffd23f">−2</span> Remove 2</button><button class="ll" id="llFreeze" title="Show a hint">' + icon('book', 16) + ' Hint</button><button class="ll" id="llSlow" title="Swap this question">' + icon('bolt', 16) + ' Swap</button></div>'
       + '<div class="qmeta"><span class="topic" id="qTopic"></span><span id="qType"></span><span class="qn" id="qNum"></span></div>'
-      + '<div class="prompt" id="prompt" aria-live="polite"></div><div class="hintbox hide" id="hintBox" role="status"></div><div class="answers" id="answers"></div>'
+      + '<div class="prompt" id="prompt" tabindex="-1"></div><div class="hintbox hide" id="hintBox" role="status"></div><div class="answers" id="answers" role="group" aria-label="Answers"></div>'
       + '<div class="feedback" id="feedback" role="status" aria-live="polite"></div></div>'
       + '<div class="actionbar none" id="actbar"><button class="btn blue hide" id="lockBtn">Lock in answer</button><button class="btn primary hide" id="nextBtn">Next ›</button></div></div>';
     $('ll5050').onclick = G.use5050; $('llFreeze').onclick = G.useFreeze; $('llSlow').onclick = G.useSlow;
@@ -2256,7 +2464,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var c = st.charges;
     [['ll5050', c.fifty], ['llFreeze', c.freeze], ['llSlow', c.slow]].forEach(function (x) {
       var b = $(x[0]); var old = b.querySelector('.cnt'); if (old) old.remove();
+      var os = b.querySelector('.sr'); if (os) os.remove();
       if (x[1] > 0) b.insertAdjacentHTML('beforeend', '<span class="cnt">' + x[1] + '</span>');
+      /* the count is spoken as "2 left" / "none left" (the badge alone reads as a bare number) */
+      b.insertAdjacentHTML('beforeend', '<span class="sr">' + (x[1] > 0 ? ' left' : ' none left') + '</span>');
       b.disabled = x[1] <= 0;
     });
     if (st.hinted === st.idx) $('llFreeze').disabled = true;
@@ -2275,7 +2486,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     $('tgap').style.left = (ub * 100) + '%'; $('tgap').style.width = Math.max(0, (ur - ub) * 100) + '%';
     $('tbar').classList.toggle('low', danger);
     A.setIntensity(lead);
-    clearInterval(UI._hb); if (lead <= 2 && lead > 0 && !st.ended) UI._hb = setInterval(function () { if (UI.current === 'game' && !G.paused) A.sfx.heart(); }, lead <= 1 ? 1000 : 1450);
+    clearInterval(UI._hb); if (lead <= 2 && lead > 0 && !st.ended) UI._hb = setInterval(function () { if (UI.current === 'game' && !G.halted()) A.sfx.heart(); }, lead <= 1 ? 1000 : 1450);
   };
   UI.timer = function (f, secs) { $('gTimerFill').style.width = (f * 100).toFixed(1) + '%'; $('gTimer').classList.toggle('low', secs <= 5); };
   UI.renderQuestion = function (q, st) {
@@ -2290,22 +2501,35 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       var b = C5.el('button', 'ans'); b.dataset.i = i; b.style.animationDelay = (i * 0.05) + 's';
       b.innerHTML = '<span class="k' + (q.multi ? ' box' : '') + '">' + KEYS[i] + '</span><span class="t"></span>';
       b.querySelector('.t').textContent = o.text;
-      b.onclick = function () { if (q.multi) G.toggleSel(i); else G.answerSingle(i); };
+      if (q.multi) b.setAttribute('aria-pressed', 'false');
+      /* a second tap of a double tap on Next (or on a menu button) lands here a moment after the new question is
+         drawn; a pointer press in the first 300 ms is ignored so it cannot answer a question nobody has read */
+      b.onclick = function (ev) { if (ev && ev.detail > 0 && Date.now() - st.qShownAt < 300) return; if (q.multi) G.toggleSel(i); else G.answerSingle(i); };
       wrap.appendChild(b);
     });
     $('nextBtn').classList.add('hide'); $('lockBtn').classList.toggle('hide', !q.multi); $('lockBtn').disabled = true;
     $('actbar').classList.toggle('none', !q.multi);
     $('panel').scrollTop = 0;
     UI.lifelines(st);
+    /* the old answer buttons are gone: put keyboard and screen reader focus on the new question */
+    if (UI.current === 'game' && !document.querySelector('.ov,.docov,.cine,.reveal,.intro,dialog[open]')) {
+      var ae = document.activeElement;
+      if (!ae || ae === document.body || !ae.isConnected || $('panel').contains(ae) || ae.classList.contains('hide')) C5.focus($('prompt'));
+    }
+    C5.announce('Question ' + (st.answered + 1) + ' of ' + st.n + (q.multi ? '. Choose ' + q.opts.filter(function (o) { return o.correct; }).length + ' answers.' : ''));
   };
-  UI.selected = function (sel) { [].forEach.call($('answers').children, function (b) { b.classList.toggle('sel', sel.indexOf(+b.dataset.i) >= 0); }); $('lockBtn').disabled = !sel.length; };
+  UI.selected = function (sel) { [].forEach.call($('answers').children, function (b) { var on = sel.indexOf(+b.dataset.i) >= 0; b.classList.toggle('sel', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }); $('lockBtn').disabled = !sel.length; };
   UI.isLive = function (i) { var b = $('answers').children[i]; return b && !b.classList.contains('faded'); };
-  UI.fade = function (idx) { idx.forEach(function (i) { var b = $('answers').querySelector('[data-i="' + i + '"]'); if (b) b.classList.add('faded', 'locked'); }); };
+  UI.fade = function (idx) { idx.forEach(function (i) { var b = $('answers').querySelector('[data-i="' + i + '"]'); if (b) { b.classList.add('faded', 'locked'); b.disabled = true; if (b === document.activeElement) C5.focus($('prompt')); } }); };
   UI.reveal = function (chosen) {
     var st = G.state;
     [].forEach.call($('answers').children, function (b) {
-      var i = +b.dataset.i; b.classList.add('locked'); b.classList.remove('sel');
-      if (st.current.opts[i].correct) b.classList.add('correct'); else if (chosen.indexOf(i) >= 0) b.classList.add('wrong');
+      var i = +b.dataset.i; b.classList.add('locked'); b.classList.remove('sel'); b.setAttribute('aria-disabled', 'true'); b.removeAttribute('aria-pressed');
+      /* right and wrong are marked with a tick or a cross and a spoken label, not by colour alone */
+      var picked = chosen.indexOf(i) >= 0, k = b.querySelector('.k'), mark = '';
+      if (st.current.opts[i].correct) { b.classList.add('correct'); mark = picked ? 'Correct answer, your choice' : 'Correct answer'; if (k) k.textContent = '\u2713'; }
+      else if (picked) { b.classList.add('wrong'); mark = 'Your choice, not correct'; if (k) k.textContent = '\u2715'; }
+      if (mark) b.insertAdjacentHTML('beforeend', '<span class="sr"> (' + mark + ')</span>');
     });
     $('lockBtn').classList.add('hide');
   };
@@ -2314,6 +2538,9 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     fb.className = 'feedback show ' + (ok ? 'ok' : 'no');
     fb.innerHTML = '<div class="verdict">' + icon(ok ? 'check' : 'heart', 18) + esc(verdict) + '</div><div class="why">' + esc(q.fb) + '</div>' + (q.r ? '<div class="reread">' + icon('book', 14) + ' <b>Reread:</b> ' + esc(q.r) + '</div>' : '')
       + (sl ? '<button class="review" data-week="' + esc(q.week) + '" data-topic="' + esc(q.topic) + '" data-s="' + esc(q.s || '') + '">' + icon('book', 14) + ' Tap to review · ' + esc(sl) + ' ›</button>' : '') + (extra || '');
+    /* the lead after this answer, for screen readers (the chase step itself is animated a moment later) */
+    var st = G.state;
+    if (st) { var ld = (st.player + (st._pend === 'p' ? 1 : 0)) - (st.chaser + (st._pend === 'c' ? 1 : 0)); fb.insertAdjacentHTML('beforeend', '<span class="sr"> ' + (ld > 0 ? 'Your lead is ' + ld + '.' : 'The chaser has caught you.') + '</span>'); }
     var r = fb.querySelector('.review'); if (r) r.onclick = function () { C5.x.micro(r.dataset.week, r.dataset.topic, r.dataset.s); };
     setTimeout(function () { var p = $('panel'); if (p.scrollHeight > p.clientHeight) fb.scrollIntoView({ block: 'nearest', behavior: C5.reducedMotion() ? 'auto' : 'smooth' }); }, 60);
   };
@@ -2356,11 +2583,13 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     clearInterval(UI._hb); $('bubble').classList.remove('show'); clearTimeout(UI._bt); $('actbar').classList.add('none'); $('nextBtn').classList.add('hide');
     var b = D.bosses[G.chaserKey()];
     A.stinger('lose'); setTimeout(function () { big('CAUGHT!', b ? 'by ' + b.name : '', '#ff5d73'); }, 250);
+    setTimeout(function () { C5.announce('Caught' + (b ? ' by ' + b.name : '') + '. Round over.'); }, 1200);
     UI.sc.caught(function () { setTimeout(cb, 500); });
   };
   UI.escaped = function (cb) {
     clearInterval(UI._hb); $('bubble').classList.remove('show'); clearTimeout(UI._bt); $('stage').classList.remove('isdanger', 'iswarn'); $('actbar').classList.add('none');
     big('ESCAPED!', 'you outran ' + (D.bosses[G.chaserKey()] ? D.bosses[G.chaserKey()].name : 'the bot'), '#7ed85a'); A.stinger('win');
+    setTimeout(function () { C5.announce('Escaped. You won the round.'); }, 1200);
     UI.sc.win(function () { setTimeout(cb, 300); });
   };
 
@@ -2373,7 +2602,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var col = function (q) { return q >= 80 ? 'var(--good)' : q >= 60 ? 'var(--gold)' : 'var(--bad)'; };
     var weak = rows.slice().sort(function (a, c) { return a.p - c.p; }).filter(function (x) { return x.p < 100; }).slice(0, 5);
     var html = '<div class="endwrap">'
-      + '<div class="endbanner"><b style="color:' + (won ? 'var(--good)' : 'var(--bad)') + '">' + (won ? 'YOU OUTRAN ' + esc(b ? b.name : 'THE BOT') + '!' : 'CAUGHT BY ' + esc(b ? b.name : 'THE BOT') + '!') + '</b>'
+      + '<div class="endbanner" tabindex="-1"><b style="color:' + (won ? 'var(--good)' : 'var(--bad)') + '">' + (won ? 'YOU OUTRAN ' + esc(b ? b.name : 'THE BOT') + '!' : 'CAUGHT BY ' + esc(b ? b.name : 'THE BOT') + '!') + '</b>'
       + '<span>' + esc(won ? p.label + ' cleared. Keep your streak going!' : p.label + ': the chaser caught you. Review and run it back.') + '</span></div>'
       + '<div class="card endcard" style="--bc:' + (b ? b.color : '#ff3b53') + '"><div class="ep"><canvas data-boss="' + ck + '"></canvas><div class="es" style="color:' + (won ? 'var(--good)' : 'var(--bad)') + '">' + (won ? 'OUTRUN' : 'CAUGHT BY') + '</div></div>'
       + '<div><div class="en">' + esc(b ? b.name : CO.chaserName) + '</div><div class="esub">' + esc(b ? b.subtitle : '') + '</div><div class="eq">“' + esc(C5.pick(lines)) + '”</div></div></div>'
@@ -2423,10 +2652,17 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   /* ------------------------------------------------------------------ keyboard */
   UI.keys = function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    var k = e.key;
-    if (k === 'Escape') { C5.x.closeTop(); return; }
+    var k = e.key, tg = e.target && e.target.nodeType === 1 ? e.target : document.body;
+    /* the site menu and its help video have their own keys; typing in a field is never a game key */
+    if (document.querySelector('dialog[open]') || (tg.closest && tg.closest('#dgl-pill,#dgl-help,dialog,input,select,textarea,[contenteditable]'))) return;
+    if (k === 'Escape') { if (C5.x.closeTop()) e.preventDefault(); return; }
     if (document.querySelector('.ov,.cine,.reveal,.docov')) { return; }
-    if (document.querySelector('.intro')) { if (k === 'Enter' || k === ' ') { e.preventDefault(); if (UI._introClose) UI._introClose(); } return; }
+    if (e.repeat) return;   // a held key never answers, advances or skips
+    /* Enter and Space on a focused button, link or summary belong to that control */
+    var ctl = tg.closest ? tg.closest('button,a[href],summary') : null;
+    var free = !ctl || ctl.disabled || (ctl.classList.contains('ans') && ctl.classList.contains('locked'));
+    if (document.querySelector('.intro')) { if ((k === 'Enter' || k === ' ') && free) { e.preventDefault(); if (UI._introClose) UI._introClose(); } return; }
+    if ((k === 'Enter' || k === ' ') && !free) return;
     if (k === '?' || (k === '/' && e.shiftKey)) { e.preventDefault(); C5.x.hotkeys(); return; }
     if ((k === 'm' || k === 'M') && UI.current !== 'game') { A.setMuted(!A.muted); return; }
     if (UI.current === 'game' && G.state && !G.state.ended) {
@@ -2439,6 +2675,20 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     }
     if ((k === 'i' || k === 'I') && UI.current !== 'game') { C5.x.instructor(); return; }
     if (UI.current === 'title' && k.length === 1) C5.x.demoKey(k);
+  };
+  /* runs before everything else (capture). 1. A held Enter or Space never presses a button again and again, which
+     used to race through the menus and the boss intro. 2. Tab stays inside the window that is open on top. */
+  UI.guardKeys = function (e) {
+    var tg = e.target && e.target.nodeType === 1 ? e.target : null;
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && tg && tg.closest && tg.closest('button,a[href],summary') && !tg.closest('#dgl-pill,#dgl-help,dialog')) { e.preventDefault(); return; }
+    if (e.key !== 'Tab' || document.querySelector('dialog[open]')) return;
+    var top = C5.x.topWindow(); if (!top) return;
+    var f = [].filter.call(top.querySelectorAll('button,a[href],input,select,textarea,summary,iframe,[tabindex]'), function (x) { return !x.disabled && x.tabIndex >= 0 && (x.offsetWidth || x.offsetHeight || x.getClientRects().length); });
+    if (!f.length) { e.preventDefault(); return; }
+    var first = f[0], last = f[f.length - 1], ae = document.activeElement;
+    if (!top.contains(ae)) { e.preventDefault(); C5.focus(e.shiftKey ? last : first); }
+    else if (e.shiftKey && ae === first) { e.preventDefault(); C5.focus(last); }
+    else if (!e.shiftKey && ae === last) { e.preventDefault(); C5.focus(first); }
   };
 })();
 
@@ -2456,17 +2706,40 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   X.open = function (html, cls, onClose) {
     var ov = C5.el('div', 'ov' + (cls ? ' ' + cls : ''));
     ov.innerHTML = '<div class="ovc card"><button class="iconbtn ovx" aria-label="Close">✕</button>' + html + '</div>';
+    /* a real dialog for assistive tech: named, modal, focused when it opens; focus goes back to the control that
+       opened it when it closes (found again by id if the screen underneath was redrawn) */
+    var opener = document.activeElement, openerId = opener && opener.id, h = ov.querySelector('h2');
+    ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true'); ov.setAttribute('aria-label', h ? h.textContent.replace(/\s+/g, ' ').trim() : 'Game window');
     document.body.appendChild(ov);
     requestAnimationFrame(function () { ov.classList.add('show'); });
-    var close = function () { if (!ov.isConnected) return; ov.classList.remove('show'); setTimeout(function () { ov.remove(); if (onClose) onClose(); }, 220); };
+    var closing = false;
+    var close = function () {
+      if (!ov.isConnected || closing) return; closing = true; ov.classList.remove('show');
+      setTimeout(function () {
+        ov.remove(); if (onClose) onClose();
+        if (X.topWindow()) { var tw = X.topWindow(); if (!tw.contains(document.activeElement)) C5.focus(tw.querySelector('.ovx,button')); return; }
+        var back = opener && opener.isConnected ? opener : (openerId && document.getElementById(openerId));
+        if (!back || back === document.body || !back.getClientRects().length || !C5.focus(back)) C5.ui.focusMain();
+      }, 220);
+    };
     ov._close = close;
+    C5.focus(ov.querySelector('.ovx'));
     ov.querySelector('.ovx').onclick = function () { A.sfx.click(); close(); };
     ov.addEventListener('click', function (e) { if (e.target === ov) close(); });
     return ov;
   };
+  /* the window on top, if any: printable page, reveal, card, boss intro, then ordinary windows (highest first) */
+  X.topWindow = function () {
+    var order = ['.docov', '.reveal', '.cine', '.intro', '.ov'];
+    for (var i = 0; i < order.length; i++) { var all = document.querySelectorAll(order[i]); if (all.length) return all[all.length - 1]; }
+    return null;
+  };
+  /* Escape closes the window on top, whatever kind it is. Returns true when it closed something. */
   X.closeTop = function () {
-    var all = document.querySelectorAll('.ov,.docov'); if (all.length) { var t = all[all.length - 1]; if (t._close) t._close(); else t.remove(); return; }
-    var at = document.querySelector('.attract'); if (at) X.attractExit();
+    var at = document.querySelector('.attract'); if (at) { X.attractExit(); return true; }
+    var t = X.topWindow(); if (!t) return false;
+    if (t._close) t._close(); else t.remove();
+    return true;
   };
 
   /* ------------------------------------------------------------------ shop */
@@ -2566,7 +2839,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var o = C5.el('div', 'docov');
     o.innerHTML = '<div class="dbar"><button class="btn blue" id="docPrint">Print</button><button class="btn" id="docClose">Close</button></div>';
     var f = C5.el('iframe'); f.title = 'Printable page'; f.srcdoc = html; o.appendChild(f); document.body.appendChild(o);
-    o._close = function () { o.remove(); };
+    var opener = document.activeElement;
+    o.setAttribute('role', 'dialog'); o.setAttribute('aria-modal', 'true'); o.setAttribute('aria-label', 'Printable page');
+    o._close = function () { o.remove(); if (!opener || !opener.isConnected || !C5.focus(opener)) C5.ui.focusMain(); };
+    C5.focus($('docClose'));
     $('docClose').onclick = o._close; $('docPrint').onclick = function () { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) {} };
   };
   var PRINT_CSS = 'body{font-family:Georgia,serif;max-width:780px;margin:24px auto;padding:0 18px;color:#1b1b1b;}h1{font-size:21px;margin:0;}h2{font-size:14px;font-weight:normal;color:#555;margin:4px 0 16px;}button{margin:0 0 12px;padding:8px 14px;}@media print{button{display:none;}}';
@@ -2600,7 +2876,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
   X.micro = function (week, topic, qs) {
     var ex = C5.examByKey[week]; if (!ex) return;
     var sl = qs || C5.ui.slideRef(week, topic) || 'see the ' + txt('deck'), seen = {}, rs = [], ul = C5.unitLabel(week), hasDeck = F('slides');
-    ex.questions.forEach(function (q) { if (q.t === topic && q.fb && !seen[q.fb]) { seen[q.fb] = 1; rs.push(q.fb); } });
+    ex.questions.forEach(function (q) { if (q.t === topic && q.fb && !seen[q.fb]) { seen[q.fb] = 1; rs.push(C5.plain(q.fb)); } });
     X.open('<div class="micro"><div class="cap">★ Micro-review ★</div><h2>' + esc(topic) + '</h2><div style="color:var(--muted);font-size:13px">' + esc(ul + ' · ' + (hasDeck ? sl + ' · ' : '') + rs.length + ' rationale' + (rs.length === 1 ? '' : 's')) + '</div><ul>'
       + (rs.slice(0, 8).map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') || '<li>No saved rationales for this topic yet.' + (hasDeck ? ' Open the ' + esc(txt('deck')) + ' for ' + esc(ul) + ' for the full coverage.' : '') + '</li>')
       + '</ul>' + (hasDeck ? '<p style="color:var(--gold);font-size:13.5px">' + icon('book', 14) + ' Open the ' + esc(txt('deck')) + ' for ' + esc(ul) + ', ' + esc(sl) + ', for the full visuals.</p>' : '') + '</div>', 'micro');
@@ -2649,7 +2925,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     return out;
   };
   X.isTimeline = function () { var SPR = F('sprint'); return !!(SPR && (SPR.timeline || (D.timeline && D.timeline.events) || ((D.sequences || []).length && D.sequences.every(function (q) { return q.years && q.years.length === q.steps.length; })))); };
-  function bestStore() { var b = S.get('sprint_best', {}); if (typeof b === 'number') b = { timeline: b }; if (!b || typeof b !== 'object') b = {}; if (b.timeline == null) { var o = S.get('timeline_best', null); if (typeof o === 'number') b.timeline = o; } return b; }
+  function bestStore() { var b = S.get('sprint_best', null); if (typeof b === 'number') b = { timeline: b }; if (!b || typeof b !== 'object') b = {}; if (b.timeline == null) { var o = S.get('timeline_best', null); if (typeof o === 'number') b.timeline = o; } return b; }
   var ss = null;
   X.sprint = function () {
     var SEQ = D.sequences || [], TL = X.isTimeline(), EV = TL ? X.timelineEvents() : null; if (TL ? EV.length < 3 : !SEQ.length) return;
@@ -2777,8 +3053,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     r.innerHTML = '<div class="rcap" id="rvCap">★ ' + esc(cap0) + ' ★</div><div class="rstage"><canvas class="pix" id="rvCv"></canvas>' + (img ? '<img alt="' + esc(R.name) + '" src="' + img + '">' : '') + '</div>'
       + '<div class="rshock">' + esc(R.shock) + '</div><div class="rname">' + esc(R.name) + '</div><div class="rpay">' + R.payoff.join('<br>') + '</div>'
       + '<button class="btn primary rbtn" id="rvGo">' + esc(R.button) + '</button><div class="rcred">' + esc(R.credit) + '</div>';
+    r.setAttribute('role', 'dialog'); r.setAttribute('aria-modal', 'true'); r.setAttribute('aria-label', String(R.name || 'The reveal'));
     document.body.appendChild(r);
     requestAnimationFrame(function () { r.classList.add('show'); });
+    setTimeout(function () { if (r.isConnected) C5.focus($('rvGo')); }, 50);
     C5.track('final_boss_defeated', { milestone: (CO.analytics && CO.analytics.milestone) || String(CO.overlord || 'final').toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_cleared' });
     A.stopTheme(); A.sfx.secret();
     function unmask() { A.sfx.chord([523, 659, 784, 1047, 1319]); r.classList.add('unmasked'); $('rvCap').textContent = '★ ' + R.shock + ' ★'; A.playTheme('reveal'); setTimeout(function () { A.say(R.speech, 'host'); }, 2400); }
@@ -2841,7 +3119,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
       g.globalAlpha = 1;
       if (a > 0) requestAnimationFrame(loop);
     })(t0);
-    $('rvGo').onclick = function () { try { speechSynthesis.cancel(); } catch (e) {} r.classList.remove('show'); setTimeout(function () { r.remove(); if (C5.ui.current === 'title') C5.ui.title(); }, 900); };
+    $('rvGo').onclick = function () { try { speechSynthesis.cancel(); } catch (e) {} r.classList.remove('show'); setTimeout(function () { r.remove(); if (C5.ui.current === 'title') C5.ui.title(); else C5.ui.focusMain(); }, 900); };
     r._close = $('rvGo').onclick;
   };
 
@@ -2880,7 +3158,7 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
      mastery, exactly as before. */
   X.labDone = function () {
     var L = C5.labData() || {}, d = S.get('lab', null);
-    if (!d) { var old = null; try { old = JSON.parse(S.rawGet('nglab_' + (L.key || 'x')) || 'null'); } catch (e) {} d = old && typeof old === 'object' ? old : {}; if (old) S.set('lab', d); }
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { var old = null; try { old = JSON.parse(S.rawGet('nglab_' + (L.key || 'x')) || 'null'); } catch (e) {} d = old && typeof old === 'object' ? old : {}; if (old) S.set('lab', d); }
     return d;
   };
   X.labLine = function () {
@@ -2978,12 +3256,13 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var a = C5.el('div', 'attract');
     a.innerHTML = '<div class="astage"><canvas class="pix"></canvas></div><div class="atext"><div class="acap" id="aCap"></div><div class="ahead" id="aHead"></div><div class="asub" id="aSub"></div><div class="apress">TAP OR PRESS ANY KEY</div></div>';
     document.body.appendChild(a); requestAnimationFrame(function () { a.classList.add('show'); });
+    if (C5.ui.hero) C5.ui.hero.paused = true;   // the title scene underneath is covered: stop drawing it
     var cyc = C5.ui.cycle();
     atSc = C5.Scene(a.querySelector('canvas'), { mode: 'attract', cycle: cyc, minW: 200 }); atSc.setWorld(cyc[0].world); atSc.setBoss(cyc[0].boss); atSc.setRunner(G.charId()); atSc.lead = 3; atSc.snapBoss();
     scIdx = 0; var show = function () { var s = D.attract[scIdx % D.attract.length]; $('aCap').textContent = s.cap; $('aHead').textContent = s.headline; $('aSub').textContent = X.chaserKey() ? s.sub : s.sub.replace(/Quiz-Bot 3000 has its own bestiary entry/g, 'Every boss has its own bestiary entry').replace(/the Quiz-Bot 3000/g, 'the exam bosses').replace(/Quiz-Bot 3000/g, 'the bosses'); scIdx++; };
     show(); scT = setInterval(show, 5000);
   };
-  X.attractExit = function () { var a = document.querySelector('.attract'); clearInterval(scT); if (atSc) { atSc.destroy(); atSc = null; } if (a) { a.classList.remove('show'); setTimeout(function () { a.remove(); }, 400); } X.attractArm(); };
+  X.attractExit = function () { var a = document.querySelector('.attract'); clearInterval(scT); if (C5.ui.hero) C5.ui.hero.paused = false; if (atSc) { atSc.destroy(); atSc = null; } if (a) { a.classList.remove('show'); setTimeout(function () { a.remove(); }, 400); } X.attractArm(); };
 
   /* ------------------------------------------------------------------ pause menu */
   X.pauseMenu = function () {
@@ -2992,9 +3271,10 @@ table.it th{font-size:11px;letter-spacing:1px;color:var(--muted)}
     var ov = X.open('<h2>Paused</h2><p style="color:var(--muted)">' + esc(G.pending.label) + ' · question ' + Math.min(st.n, st.answered + 1) + ' of ' + st.n + '. Your round is saved; you can resume it from the title screen.</p>'
       + '<div style="display:grid;gap:10px;margin-top:12px"><button class="btn primary" id="pmGo">Keep running</button><button class="btn" id="pmHelp">How to play</button><button class="btn" id="pmAudio">Audio settings</button><button class="btn ghost" id="pmQuit">Save and quit to title</button></div>', null, function () { G.paused = false; if (C5.ui.sc) C5.ui.sc.paused = false; });
     $('pmGo').onclick = function () { ov._close(); };
+    C5.focus($('pmGo'));
     $('pmHelp').onclick = function () { X.howTo(); };
     $('pmAudio').onclick = function () { X.audio(); };
-    $('pmQuit').onclick = function () { clearInterval(st.timer); clearInterval(C5.ui._hb); G.saveResume(); G.state = null; G.paused = false; ov.remove(); C5.ui.title(); };
+    $('pmQuit').onclick = function () { clearInterval(st.timer); clearInterval(C5.ui._hb); G.saveResume(); G.state = null; G.paused = false; if (C5.ui.sc) C5.ui.sc.paused = false; ov.remove(); C5.ui.title(); };
   };
 
   /* ------------------------------------------------------------------ demo unlock (typed on the title screen) */
